@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "resourceGroupName": { "value": "rg-client-sandbox-eus2-mx01" },
+    "location": { "value": "eastus2" },
+    "environmentName": { "value": "client-sandbox-teamchat-eus2-mx01" },
+    "sessionId": { "value": "b302a9a8-d50c-4cfe-a84a-e8b36bb4a83e" },
+    "deployedBy": { "value": "61a37498-9ab6-43d2-b70f-706fd58274e7" },
+    "createdAt": { "value": "2026-12-02T22:45:51Z" },
+    "appServicePlanName": { "value": "asp-client-sandbox-teamchat-eus2-mx01" },
+    "appServiceName": { "value": "app-client-sandbox-teamchat-eus2-mx01" },
+    "tenantId": { "value": "e90bd921-0e00-4e6f-b87c-713670ee27bf" },
+    "groupObjectId": { "value": "59f85f75-618c-4a8a-acc1-13129d5b9ebe" },
+    "allowedCliClientId": { "value": "04b07795-8ddb-461a-bbee-02f9e1bf7b46" },
+    "astraIdentityName": { "value": "id-client-sandbox-astra-eus2-mx01" },
+    "miniIdentityName": { "value": "id-client-sandbox-gpt54mini-eus2-mx01" },
+    "gatewayBaseUrl": { "value": "https://sandbox-ai-gateway-mx01.eastus2-01.ai.gateway.azure.com/default/models/openai/v1/" },
+    "gatewayTokenScope": { "value": "https://ai.gateway.azure.com/.default" },
+    "gatewayAllowedModels": { "value": ["gpt-6-astra-deployment", "gpt-54-mini-deployment"] }
+  }
+}

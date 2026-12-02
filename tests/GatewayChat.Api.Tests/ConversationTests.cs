@@ -1,0 +1,352 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Azure.Core;
+using Azure.Identity;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Service.GatewayChat;
+
+namespace GatewayChat.Api.Tests;
+
+[TestClass]
+public sealed class ConversationTests
+{
+    private const string AstraId = "ed743ef9-033d-48b6-87b3-e40181f648d5";
+    private const string MiniId = "193d2c86-05a2-41cd-abb2-4fef018ad248";
+    private const string AstraModel = "gpt-6-astra-deployment";
+    private const string MiniModel = "gpt-54-mini-deployment";
+
+    [TestMethod]
+    [DataRow(AstraId, AstraModel)]
+    [DataRow(MiniId, MiniModel)]
+    public async Task TenResponsesPreserveHistoryAndSelectedIdentity(string clientId, string model)
+    {
+        var observed = new List<JsonElement>();
+        var handler = new GatewayHandler(async (request, turn, cancellationToken) =>
+        {
+            Assert.AreEqual($"test-token-{clientId}", request.Headers.Authorization?.Parameter);
+            Assert.AreEqual("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.AreEqual("https://sandbox-ai-gateway-mx01.eastus2-01.ai.gateway.azure.com/default/models/openai/v1/chat/completions",
+                request.RequestUri?.AbsoluteUri);
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            Assert.AreEqual(model, body.GetProperty("model").GetString());
+            Assert.AreEqual(256, body.GetProperty("max_completion_tokens").GetInt32());
+            var messages = body.GetProperty("messages");
+            Assert.AreEqual(turn * 2, messages.GetArrayLength());
+            Assert.AreEqual("system", messages[0].GetProperty("role").GetString());
+            if (turn > 1)
+            {
+                var previous = observed[^1].GetProperty("messages");
+                for (var index = 0; index < previous.GetArrayLength(); index++)
+                {
+                    Assert.AreEqual(previous[index].GetRawText(), messages[index].GetRawText());
+                }
+                Assert.AreEqual($"Tip {turn - 1}", messages[messages.GetArrayLength() - 2].GetProperty("content").GetString());
+            }
+            observed.Add(body.Clone());
+            return Completion(turn);
+        });
+        using var factory = new TestApi(handler);
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId, model });
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var transcript = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual(clientId, transcript.GetProperty("clientId").GetString());
+        Assert.AreEqual(model, transcript.GetProperty("model").GetString());
+        Assert.AreEqual(10, transcript.GetProperty("turns").GetInt32());
+        Assert.AreEqual(20, transcript.GetProperty("messages").GetArrayLength());
+        Assert.AreEqual(10, handler.Calls);
+        CollectionAssert.AreEqual(Enumerable.Repeat(clientId, 10).ToArray(), factory.Tokens.ClientIds.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow(AstraId, MiniModel, 1)]
+    [DataRow(MiniId, AstraModel, 1)]
+    [DataRow(AstraId, AstraModel, 5)]
+    public async Task Gateway403StopsImmediatelyAndSanitizesError(string clientId, string model, int deniedTurn)
+    {
+        var handler = new GatewayHandler((_, turn, _) => Task.FromResult(turn == deniedTurn
+            ? new HttpResponseMessage(HttpStatusCode.Forbidden)
+            {
+                Content = new StringContent("{\"message\":\"private-upstream-detail\",\"token\":\"private-token\"}")
+            }
+            : Completion(turn)));
+        using var factory = new TestApi(handler);
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId, model });
+
+        Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.AreEqual(deniedTurn, handler.Calls);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual("gateway_forbidden", error.GetProperty("error").GetProperty("code").GetString());
+        Assert.AreEqual(deniedTurn - 1, error.GetProperty("completedTurns").GetInt32());
+        Assert.DoesNotContain("private-", error.GetRawText());
+        CollectionAssert.AreEqual(Enumerable.Repeat(clientId, deniedTurn).ToArray(), factory.Tokens.ClientIds.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("", AstraModel)]
+    [DataRow("not-a-guid", AstraModel)]
+    [DataRow("00000000-0000-0000-0000-000000000001", AstraModel)]
+    [DataRow(AstraId, "unconfigured-model")]
+    [DataRow(AstraId, "")]
+    public async Task InvalidSelectionDoesNotAcquireTokenOrCallGateway(string clientId, string model)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId, model });
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.AreEqual(0, factory.Handler.Calls);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+    }
+
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("{}")]
+    [DataRow("{")]
+    [DataRow("{\"clientId\":1,\"model\":true}")]
+    public async Task MissingOrMalformedJsonIs400(string json)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsync("/conversations", new StringContent(json, Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.AreEqual(0, factory.Handler.Calls);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+    }
+
+    [TestMethod]
+    public async Task RequestBodySizeIsBounded()
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsync("/conversations",
+            new StringContent("{\"padding\":\"" + new string('x', 4096) + "\"}", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+    }
+
+    [TestMethod]
+    [DataRow(401, 401, "gateway_unauthorized")]
+    [DataRow(429, 429, "gateway_rate_limited")]
+    [DataRow(500, 502, "gateway_failure")]
+    [DataRow(302, 502, "gateway_failure")]
+    [DataRow(504, 504, "gateway_timeout")]
+    public async Task OtherUpstreamFailuresAreExplicit(int upstream, int expected, string code)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) =>
+            Task.FromResult(new HttpResponseMessage((HttpStatusCode)upstream))));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(expected, (int)response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual(code, error.GetProperty("error").GetProperty("code").GetString());
+        Assert.AreEqual(1, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    [DataRow("{\"choices\":[null]}")]
+    [DataRow("{\"choices\":null}")]
+    [DataRow("not json")]
+    [DataRow("{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"role\":\"assistant\",\"content\":\"truncated\"}}]}")]
+    [DataRow("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}")]
+    [DataRow("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"tip\",\"tool_calls\":[]}}]}")]
+    public async Task MalformedOrIncompleteUpstreamStopsConversation(string json)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) })));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(1, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task ChunkedOversizedUpstreamBodyIsRejected()
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(new string('x', 32769))))
+            })));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(1, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task IdentityFailuresDoNotFallBackOrLeakDiagnostics(bool unavailable)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        factory.Tokens.Failure = unavailable
+            ? new CredentialUnavailableException("private-identity-detail")
+            : new AuthenticationFailedException("private-identity-detail");
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.AreEqual(0, factory.Handler.Calls);
+        Assert.HasCount(1, factory.Tokens.ClientIds);
+        Assert.DoesNotContain("private-identity-detail", await response.Content.ReadAsStringAsync());
+    }
+
+    [TestMethod]
+    public async Task ConcurrentSelectionsKeepTokensIsolatedAndRejectThirdConversation()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = 0;
+        using var factory = new TestApi(new GatewayHandler(async (request, turn, cancellationToken) =>
+        {
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            var expectedId = body.GetProperty("model").GetString() == AstraModel ? AstraId : MiniId;
+            Assert.AreEqual($"test-token-{expectedId}", request.Headers.Authorization?.Parameter);
+            if (Interlocked.Increment(ref waiting) == 2)
+            {
+                entered.SetResult();
+            }
+            await release.Task.WaitAsync(cancellationToken);
+            return Completion(turn);
+        }));
+        using var client = factory.CreateClient();
+        var astra = client.PostAsJsonAsync("/conversations", new { clientId = AstraId, model = AstraModel });
+        var mini = client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var rejected = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+            Assert.AreEqual(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        using var astraResponse = await astra;
+        using var miniResponse = await mini;
+        Assert.AreEqual(HttpStatusCode.OK, astraResponse.StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, miniResponse.StatusCode);
+        Assert.AreEqual(20, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task CallerCancellationStopsInference()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new GatewayHandler(async (_, _, cancellationToken) =>
+        {
+            entered.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return Completion(1);
+        });
+        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var service = new ConversationService(client, new FakeTokens(),
+            Options.Create(new GatewayOptions { BaseUrl = "https://gateway.example/openai/v1/" }),
+            NullLogger<ConversationService>.Instance);
+        using var cancellation = new CancellationTokenSource();
+        var run = service.RunAsync(MiniId, MiniModel, cancellation.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        cancellation.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await run);
+        Assert.AreEqual(1, handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task GatewayTimeoutIs504AndIsNotRetried()
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) => throw new TaskCanceledException()));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(HttpStatusCode.GatewayTimeout, response.StatusCode);
+        Assert.AreEqual(1, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task GatewayTransportFailureIs502AndIsNotRetried()
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) => throw new HttpRequestException("private-network-detail")));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+
+        Assert.AreEqual(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.AreEqual(1, factory.Handler.Calls);
+        Assert.DoesNotContain("private-network-detail", await response.Content.ReadAsStringAsync());
+    }
+
+    private static HttpResponseMessage Completion(int turn) => new(HttpStatusCode.OK)
+    {
+        Content = JsonContent.Create(new
+        {
+            choices = new[]
+            {
+                new { finish_reason = "stop", message = new { role = "assistant", content = $"Tip {turn}" } }
+            }
+        })
+    };
+
+    private sealed class TestApi(GatewayHandler handler) : WebApplicationFactory<Program>
+    {
+        public GatewayHandler Handler { get; } = handler;
+        public FakeTokens Tokens { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Production");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IGatewayTokens>();
+                services.AddSingleton<IGatewayTokens>(Tokens);
+                services.AddHttpClient<ConversationService>().ConfigurePrimaryHttpMessageHandler(() => Handler);
+            });
+        }
+    }
+
+    private sealed class FakeTokens : IGatewayTokens
+    {
+        public ConcurrentQueue<string> ClientIds { get; } = new();
+        public Exception? Failure { get; set; }
+
+        public ValueTask<AccessToken> GetAsync(string clientId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ClientIds.Enqueue(clientId);
+            if (Failure is not null)
+            {
+                throw Failure;
+            }
+            return ValueTask.FromResult(new AccessToken($"test-token-{clientId}", DateTimeOffset.UtcNow.AddHours(1)));
+        }
+    }
+
+    private sealed class GatewayHandler(
+        Func<HttpRequestMessage, int, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        private int calls;
+        public int Calls => calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            respond(request, Interlocked.Increment(ref calls), cancellationToken);
+    }
+}
