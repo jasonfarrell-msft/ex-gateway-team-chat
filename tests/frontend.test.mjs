@@ -4,6 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 const source = await readFile(new URL("../src/GatewayChat.Api/wwwroot/app.js", import.meta.url), "utf8");
+const markup = await readFile(new URL("../src/GatewayChat.Api/wwwroot/index.html", import.meta.url), "utf8");
 const clientId = "ed743ef9-033d-48b6-87b3-e40181f648d5";
 const model = "gpt-6-astra-deployment";
 const encoder = new TextEncoder();
@@ -38,6 +39,7 @@ class Element {
 async function harness(respond, localAvailable = false) {
   const elements = new Map();
   const element = selector => {
+    assert.notEqual(selector, "#signin", "Frontend must not manage a sign-in control.");
     if (!elements.has(selector)) elements.set(selector, new Element());
     return elements.get(selector);
   };
@@ -100,7 +102,7 @@ test("first gateway denial remains distinguishable from application denial", asy
       : new Response("", { status: 403 }));
     await app.submit();
     assert.match(app.element("#error").textContent, gateway ? /AI Gateway access denied/ : /App access denied/);
-    assert.equal(app.element("#signin").hidden, gateway);
+    assert.doesNotMatch(app.element("#error").textContent, /sign.in|team-chat-users/i);
   }
 });
 
@@ -116,7 +118,6 @@ test("later gateway denial keeps earlier exchanges and never reports completion"
   assert.equal(app.element("#messages").children.length, 2);
   assert.match(app.element("#error").textContent, /stream error status 403/);
   assert.match(app.element("#status").textContent, /stopped after 1/);
-  assert.equal(app.element("#signin").hidden, true);
 });
 
 test("missing terminal record, malformed order, oversized record and duplicate terminal fail explicitly", async () => {
@@ -190,7 +191,6 @@ test("local CLI denial does not imply a managed identity or app sign-in failure"
   await app.submit();
   assert.match(app.element("#error").textContent, /current Azure CLI account/);
   assert.match(app.element("#error").textContent, /no managed identity was used/);
-  assert.equal(app.element("#signin").hidden, true);
   assert.equal(app.element("#run-locally").disabled, false);
 });
 
@@ -204,4 +204,9 @@ test("hosted configuration never advertises local checkbox or selects local auth
   assert.equal(app.element("#identity-group").hidden, false);
   await app.submit();
   assert.match(app.element("#error").textContent, /selected managed identity/);
+});
+
+test("frontend has no login/logout controls or client authentication flow", () => {
+  assert.doesNotMatch(markup, /\/\.auth\/|id="signin"|class="signout"|Sign in|Sign out/);
+  assert.doesNotMatch(source, /\/\.auth\/|signin|signout|team-chat-users/);
 });

@@ -10,7 +10,6 @@ button, a, select { touch-action: manipulation; }
 .topbar { padding: 1.2rem max(1.5rem, calc((100vw - 1200px)/2)); border-bottom: 1px solid #344255; display: flex; justify-content: space-between; gap: 1rem; background: #151d28; }
 .brand { font-size: .85rem; font-weight: 800; letter-spacing: .12em; text-decoration: none; color: #c1e8e1; }
 .brand span { color: #a5b3c5; font-weight: 500; letter-spacing: normal; margin-left: .5rem; }
-.signout { font-size: .85rem; }
 main { max-width: 1248px; padding: 3.5rem 1.5rem 1.5rem; margin: auto; }
 .eyebrow, .section-label { font-size: .7rem; font-weight: 750; letter-spacing: .15em; color: #8bcac1; }
 h1 { font-size: clamp(2.4rem, 5vw, 4rem); line-height: 1.1; letter-spacing: -.05em; font-weight: 650; margin: 1rem 0 1.25rem; }

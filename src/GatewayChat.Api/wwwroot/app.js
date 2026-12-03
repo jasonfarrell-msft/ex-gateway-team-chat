@@ -5,7 +5,6 @@ const start = document.querySelector("#start");
 const cancel = document.querySelector("#cancel");
 const status = document.querySelector("#status");
 const error = document.querySelector("#error");
-const signin = document.querySelector("#signin");
 const empty = document.querySelector("#empty");
 const messages = document.querySelector("#messages");
 const count = document.querySelector("#turn-count");
@@ -19,10 +18,9 @@ let controller;
 let configured = false;
 let localAvailable = false;
 
-function showError(message, authentication = false) {
+function showError(message) {
   error.textContent = message;
   error.hidden = false;
-  signin.hidden = !authentication;
   error.focus();
 }
 
@@ -59,13 +57,12 @@ function responseError(response, body, local = false) {
   if (response.status === 401 && code === "gateway_unauthorized") {
     return local
       ? "AI Gateway rejected the local Azure CLI credential (HTTP 401). No managed identity was used."
-      : "AI Gateway rejected the backend managed identity (HTTP 401). This is not a user sign-in failure.";
+      : "AI Gateway rejected the backend managed identity (HTTP 401).";
   }
   if (code === "local_execution_forbidden") return "Local execution is not available on this server. Reload the page and use its managed identity options.";
-  if (code === "local_identity_unavailable") return "The server's local Azure CLI account is unavailable. Sign in with az login in that environment, then try again. No managed identity fallback was made.";
+  if (code === "local_identity_unavailable") return "The server's local Azure CLI account is unavailable. Check the Azure CLI context in that environment, then try again. No managed identity fallback was made.";
   if (response.status === 401 || response.status === 403 && code !== "invalid_origin") {
-    signin.hidden = false;
-    return `App access denied (HTTP ${response.status}). Your sign-in may have expired, or your account/client is not authorized. Sign in with an account in team-chat-users. This is not a confirmed gateway model denial.`;
+    return `App access denied (HTTP ${response.status}). The server rejected this request. This is not a confirmed gateway model denial.`;
   }
   if (response.status === 429) return "Too many conversations or gateway quota reached (HTTP 429). Wait before starting a new run; no automatic retry was made.";
   if (response.status === 504) return "The conversation timed out (HTTP 504). No complete transcript is available; no automatic retry was made.";
@@ -116,7 +113,7 @@ async function loadConfiguration() {
     const response = await fetch("/configuration", { credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15000) });
     const body = await readJson(response);
     if (!response.ok) {
-      showError(responseError(response, body), response.status === 401 || response.status === 403);
+      showError(responseError(response, body));
       status.textContent = "Connection options unavailable.";
       return;
     }
@@ -136,7 +133,7 @@ async function loadConfiguration() {
     status.textContent = "Connection options unavailable.";
     showError(failure.message === "invalid_configuration"
       ? "The service returned invalid connection options. Contact the app operator."
-      : "Could not load connection options: a sign-in redirect, network failure, or timeout may have occurred. Reopen the app or sign in again.", true);
+      : "Could not load connection options. A server redirect, network failure, or timeout may have occurred. Reload the page or contact the app operator.");
   }
 }
 
@@ -153,7 +150,6 @@ form.addEventListener("submit", async event => {
   const selectedModel = model.value;
   busy(true);
   error.hidden = true;
-  signin.hidden = true;
   empty.hidden = true;
   messages.replaceChildren();
   count.textContent = "0 / 10 replies";
@@ -174,7 +170,7 @@ form.addEventListener("submit", async event => {
     if (!response.ok) {
       const body = await readJson(response);
       const message = responseError(response, body, local);
-      showError(message, !signin.hidden);
+      showError(message);
       status.textContent = "Conversation stopped. No complete transcript returned.";
       return;
     }
@@ -216,7 +212,7 @@ form.addEventListener("submit", async event => {
         } else if (event?.type === "error" && Number.isInteger(event.status) && event.status >= 400 && event.status <= 599 &&
                    event.body?.completedTurns === completed && typeof event.body?.error?.code === "string") {
           const message = responseError({ status: event.status }, event.body, local).replace("(HTTP ", "(stream error status ");
-          showError(message, !signin.hidden);
+          showError(message);
           status.textContent = `Conversation stopped after ${completed} replies. Earlier exchanges remain visible.`;
           await reader.cancel();
           return;
@@ -243,7 +239,7 @@ form.addEventListener("submit", async event => {
     } else {
       showError(failure.message === "invalid_transcript"
         ? "The service returned an incomplete or invalid transcript. It was not counted as a successful conversation."
-        : "The request could not finish: a sign-in redirect or network failure may have occurred. No automatic retry was made. Reopen the app or sign in again.", failure.message !== "invalid_transcript");
+        : "The request could not finish. A server redirect or network failure may have occurred. No automatic retry was made. Reload the page or contact the app operator.");
     }
   } finally {
     clearTimeout(timeout);

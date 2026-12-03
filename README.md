@@ -23,6 +23,11 @@ The [browser authentication configuration](infra/README.md#browser-sign-in)
 uses a dedicated managed identity for secretless Easy Auth sign-in, not either
 model-calling identity.
 
+The frontend has no sign-in/sign-out controls or client-side login flow. App
+Service still enforces authentication and group authorization before serving
+the UI or API. Removing those controls does not make the hosted app anonymous;
+server access failures remain distinct from actual gateway model denials.
+
 Choose **Managed identity** and **Gateway model**, then start a conversation.
 Both identity/model cross-pairs remain selectable: the gateway enforces the
 actual model permission. An actual `gateway_forbidden` response displays
