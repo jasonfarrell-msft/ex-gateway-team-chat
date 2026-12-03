@@ -1,7 +1,9 @@
-# AI Gateway conversation backend
+# AI Gateway team chat
 
-A .NET 10 HTTP sandbox demo under `src/GatewayChat.Api`. No frontend or additional
-Azure resources are required by the code. A conversation is **ten model responses**:
+A .NET 10 sandbox demo with a same-origin frontend and API under
+`src/GatewayChat.Api`. Static HTML, CSS and JavaScript ship in the same App Service;
+there is no separate frontend framework, build pipeline, or hosting plan.
+A conversation is **ten model responses**:
 ten sequential user/assistant exchanges about planning a community vegetable
 garden, with all earlier messages sent on each subsequent call.
 
@@ -12,6 +14,34 @@ both permitted ten-response conversations and both actual gateway-denied
 cross-pairs were observed live. The deployment docs contain the endpoint,
 authentication scope, results and unresolved CLI startup-monitor caveat.
 
+## Use the frontend
+
+Open [Team chat](https://app-client-sandbox-teamchat-eus2-mx01.azurewebsites.net/).
+Microsoft sign-in is required before any application page, asset or API can be
+used. Your account must belong to the existing **team-chat-users** group.
+The [browser authentication configuration](infra/README.md#browser-sign-in)
+uses a dedicated managed identity for secretless Easy Auth sign-in, not either
+model-calling identity.
+
+Choose **Managed identity** and **Gateway model**, then start a conversation.
+Both identity/model cross-pairs remain selectable: the gateway enforces the
+actual model permission. An actual `gateway_forbidden` response displays
+**AI Gateway access denied (HTTP 403)**, separately from application sign-in or
+group denial. An activity indicator appears immediately, before the first reply.
+Each completed user/assistant exchange is then appended as it arrives, with a
+reply counter and waiting status. This is per-exchange delivery, not token-by-token
+text generation; there is no user-authored topic. Cancel stops the browser request and signals
+backend cancellation; an already-running generation can still incur charges.
+No inference request is automatically retried.
+
+`GET /configuration` derives selectable IDs/models from the same server
+allowlists used by the POST endpoint. Optional `Gateway:IdentityLabels` supplies
+display-only descriptions in client-ID array order; update those descriptions
+when changing identities or their permissions. Labels do not grant access.
+The browser uses only relative URLs and the platform session cookie, with no
+JavaScript-accessible tokens or browser token storage. Model/error text is
+rendered as text, never interpreted as HTML.
+
 ## Run
 
 Install a stable .NET 10 SDK, then from the repository root:
@@ -21,7 +51,8 @@ dotnet restore GatewayChat.slnx
 dotnet run --project src/GatewayChat.Api --launch-profile http
 ```
 
-The backend listens on `http://localhost:5170`. `GET /health` checks only that the
+The frontend and backend listen on `http://localhost:5170`. Local standalone
+hosting has no Easy Auth; keep it on loopback. `GET /health` checks only that the
 process is running; it does not test Azure authentication or inference.
 
 ```bash
@@ -141,6 +172,31 @@ internal diagnostics, prompts and tokens are not copied into errors or logs.
 A disconnected caller cancels remaining work; no response is promised to a closed
 connection. Other unexpected server failures use sanitized ASP.NET problem details.
 
+### Progressive exchange endpoint
+
+The frontend uses `POST /conversations/stream` with the same JSON request,
+independent allowlists, identities, inference budget, deadline and shared
+two-conversation limit. Before the first completed exchange, failures retain
+their normal HTTP status and JSON body, including a real HTTP 403 for a
+first-turn gateway denial.
+
+After the first successful exchange, the response is HTTP 200
+`application/x-ndjson`, with one flushed JSON record per line:
+
+```json
+{"type":"exchange","clientId":"...","model":"...","turn":1,"messages":[{"role":"user","content":"..."},{"role":"assistant","content":"..."}]}
+{"type":"complete","turns":10}
+```
+
+The complete record occurs only after all ten exchange records. A later gateway
+failure instead ends with an `error` record containing `status` and the normal
+error body, including `completedTurns`. Once streaming has started, that status
+is a **stream error status**, not a retroactive change to HTTP 200. The UI clearly
+marks the run stopped and preserves earlier exchanges. A disconnected/truncated
+stream without a completion record is never reported as success. The original
+`POST /conversations` JSON contract is unchanged and still returns the actual HTTP
+error status even for mid-conversation gateway denials.
+
 In the App Service configuration, hosting authentication runs before this HTTP
 pipeline: anonymous requests receive 401, and missing group/client authorization
 can produce an ingress 403. Only a backend response containing
@@ -159,8 +215,12 @@ configured and verified before publishing inference code.
 An admitted group member can select either configured identity. This is an
 identity-isolation demo, not per-user assignment of model privileges. Production
 would additionally need appropriate user-to-model authorization, private networking
-and usage controls. No CORS policy or browser client is provided. Future frontend
-registration and delegated token acquisition are described in the deployment docs.
+and usage controls. No cross-origin client or CORS policy is provided. The frontend and API share the
+same protected origin. Browser POSTs must have the exact same `Origin` and, when
+present, `Sec-Fetch-Site: same-origin`; cookie-bearing requests without an Origin
+are rejected. This check is not a replacement for Easy Auth. Existing non-browser
+bearer callers without cookies remain supported. An arbitrary Authorization
+header does not bypass the origin check.
 
 Each successful request makes exactly ten sequential inference calls with history,
 at most 256 generated tokens per call (including reasoning tokens where applicable).
@@ -188,6 +248,7 @@ status handling and keeps the demo's identity/error behavior visible.
 ```bash
 dotnet build GatewayChat.slnx --no-restore
 dotnet test tests/GatewayChat.Api.Tests/GatewayChat.Api.Tests.csproj
+node --test tests/frontend.test.mjs
 ```
 
 MSTest integration tests run the real HTTP pipeline with injected fake token
@@ -195,6 +256,12 @@ acquisition and gateway HTTP handlers. They cover ten-response history, identity
 selection, first/mid-conversation 403 propagation, cross-pair requests, input
 validation, bounded bodies, upstream failures, cancellation, and concurrent token
 isolation. They make no real model calls and do not prove live UAMI access.
+Streaming tests prove the first exchange is available while the second inference
+is still blocked, preserve first/later-denial semantics, and stop inference on
+delivery failure. Dependency-free Node tests exercise the actual frontend script
+with controlled DOM/fetch fixtures, including split UTF-8 chunks, progressive
+rendering, immediate activity, missing completion, later denial, cancellation,
+duplicate submission and oversized/malformed records.
 
 On the authorized Azure host, test both permitted pairs for ten-response success
 and both cross-pairs for a gateway `403`, using the same POST body shape above.

@@ -24,6 +24,141 @@ public sealed class ConversationTests
     private const string MiniModel = "gpt-54-mini-deployment";
 
     [TestMethod]
+    public async Task StreamDeliversFirstExchangeBeforeRemainingInferenceCompletes()
+    {
+        var secondTurn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var factory = new TestApi(new GatewayHandler(async (_, turn, token) =>
+        {
+            if (turn == 2)
+            {
+                secondTurn.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            return Completion(turn);
+        }));
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/conversations/stream")
+        {
+            Content = JsonContent.Create(new { clientId = AstraId, model = AstraModel })
+        };
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        try
+        {
+            Assert.AreEqual("application/x-ndjson", response.Content.Headers.ContentType?.MediaType);
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+            using var first = JsonDocument.Parse((await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
+            Assert.AreEqual(1, first.RootElement.GetProperty("turn").GetInt32());
+            Assert.AreEqual(AstraId, first.RootElement.GetProperty("clientId").GetString());
+            Assert.AreEqual(2, first.RootElement.GetProperty("messages").GetArrayLength());
+            await secondTurn.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.AreEqual(2, factory.Handler.Calls);
+            release.TrySetResult();
+            var remaining = (await reader.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.HasCount(10, remaining);
+            using var terminal = JsonDocument.Parse(remaining[^1]);
+            Assert.AreEqual("complete", terminal.RootElement.GetProperty("type").GetString());
+            Assert.AreEqual(10, factory.Handler.Calls);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(3)]
+    public async Task StreamPreservesFirst403AndTerminatesLater403WithoutSuccess(int deniedTurn)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(
+            turn == deniedTurn ? new HttpResponseMessage(HttpStatusCode.Forbidden) : Completion(turn))));
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations/stream", new { clientId = MiniId, model = AstraModel });
+        var body = await response.Content.ReadAsStringAsync();
+        if (deniedTurn == 1)
+        {
+            Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+            using var error = JsonDocument.Parse(body);
+            Assert.AreEqual("gateway_forbidden", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        else
+        {
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            var events = body.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.HasCount(deniedTurn, events);
+            using var terminal = JsonDocument.Parse(events[^1]);
+            Assert.AreEqual("error", terminal.RootElement.GetProperty("type").GetString());
+            Assert.AreEqual(403, terminal.RootElement.GetProperty("status").GetInt32());
+            Assert.AreEqual(deniedTurn - 1, terminal.RootElement.GetProperty("body").GetProperty("completedTurns").GetInt32());
+            Assert.AreEqual("gateway_forbidden", terminal.RootElement.GetProperty("body").GetProperty("error").GetProperty("code").GetString());
+            Assert.DoesNotContain("\"complete\"", body);
+        }
+        Assert.AreEqual(deniedTurn, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task StreamDeliveryFailureStopsInferenceWithoutRetry()
+    {
+        using var handler = new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn)));
+        using var client = new HttpClient(handler);
+        var service = new ConversationService(client, new FakeTokens(),
+            Options.Create(new GatewayOptions { BaseUrl = "https://gateway.example/openai/v1/" }),
+            NullLogger<ConversationService>.Instance);
+        await Assert.ThrowsAsync<IOException>(() => service.RunAsync(AstraId, AstraModel,
+            CancellationToken.None, (_, _) => throw new IOException("client disconnected")));
+        Assert.AreEqual(1, handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task FrontendAndMetadataUseExistingAllowlistWithoutCallingGateway()
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        using var client = factory.CreateClient();
+        using var page = await client.GetAsync("/");
+        Assert.AreEqual(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("Choose your connection", await page.Content.ReadAsStringAsync());
+        Assert.Contains("frame-ancestors 'none'", page.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.AreEqual("same-origin", page.Headers.GetValues("Referrer-Policy").Single());
+        Assert.IsTrue(page.Headers.CacheControl?.NoStore);
+        using var script = await client.GetAsync("/app.js");
+        Assert.AreEqual(HttpStatusCode.OK, script.StatusCode);
+        using var response = await client.GetAsync("/configuration");
+        var metadata = await response.Content.ReadFromJsonAsync<JsonElement>();
+        CollectionAssert.AreEqual(new[] { AstraId, MiniId }, metadata.GetProperty("identities")
+            .EnumerateArray().Select(item => item.GetProperty("clientId").GetString()).ToArray());
+        CollectionAssert.AreEqual(new[] { AstraModel, MiniModel }, metadata.GetProperty("models")
+            .EnumerateArray().Select(item => item.GetString()).ToArray());
+        Assert.AreEqual(0, factory.Handler.Calls);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+    }
+
+    [TestMethod]
+    [DataRow("https://other.example", "cross-site", true, false)]
+    [DataRow("null", "same-origin", true, false)]
+    [DataRow(null, null, true, false)]
+    [DataRow(null, "same-origin", true, false)]
+    [DataRow("http://localhost", "same-origin", true, true)]
+    public async Task BrowserPostsRequireSameOriginEvenWithAnAuthorizationHeader(
+        string? origin, string? site, bool cookies, bool accepted)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))));
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/conversations")
+        {
+            Content = JsonContent.Create(new { clientId = MiniId, model = MiniModel })
+        };
+        if (origin is not null) request.Headers.Add("Origin", origin);
+        if (site is not null) request.Headers.Add("Sec-Fetch-Site", site);
+        if (cookies) request.Headers.Add("Cookie", "AppServiceAuthSession=fixture");
+        request.Headers.Add("Authorization", "Bearer not-an-exemption");
+        using var response = await client.SendAsync(request);
+        Assert.AreEqual(accepted ? HttpStatusCode.OK : HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.AreEqual(accepted ? 10 : 0, factory.Handler.Calls);
+        if (!accepted) Assert.Contains("invalid_origin", await response.Content.ReadAsStringAsync());
+    }
+
+    [TestMethod]
     [DataRow(AstraId, AstraModel)]
     [DataRow(MiniId, MiniModel)]
     public async Task TenResponsesPreserveHistoryAndSelectedIdentity(string clientId, string model)
@@ -234,7 +369,7 @@ public sealed class ConversationTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            using var rejected = await client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
+            using var rejected = await client.PostAsJsonAsync("/conversations/stream", new { clientId = MiniId, model = MiniModel });
             Assert.AreEqual(HttpStatusCode.TooManyRequests, rejected.StatusCode);
         }
         finally

@@ -14,6 +14,7 @@ internal sealed record ApiError(string Code, string Message);
 internal sealed record ConversationError(ApiError Error, int CompletedTurns);
 internal sealed record ConversationResponse(string ClientId, string Model, int Turns, IReadOnlyList<ChatMessage> Messages);
 internal sealed record ConversationOutcome(int StatusCode, object Body);
+internal sealed record ConversationExchange(int Turn, ChatMessage User, ChatMessage Assistant);
 
 internal sealed class ConversationService(
     HttpClient httpClient,
@@ -26,11 +27,13 @@ internal sealed class ConversationService(
     private readonly GatewayOptions options = options?.Value ?? throw new ArgumentNullException(nameof(options));
     private readonly ILogger<ConversationService> logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
-    public async Task<ConversationOutcome> RunAsync(string clientId, string model, CancellationToken cancellationToken)
+    public async Task<ConversationOutcome> RunAsync(string clientId, string model, CancellationToken cancellationToken,
+        Func<ConversationExchange, CancellationToken, Task>? onExchange = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         var completedTurns = 0;
+        var deliveringExchange = false;
         var history = new List<ChatMessage>
         {
             new("system", "You are helping plan a small community vegetable garden. Give one short practical tip per reply, at most 60 words. Do not call tools.")
@@ -81,6 +84,12 @@ internal sealed class ConversationService(
 
                 history.Add(new ChatMessage("assistant", message.Content));
                 completedTurns++;
+                if (onExchange is not null)
+                {
+                    deliveringExchange = true;
+                    await onExchange(new ConversationExchange(completedTurns, history[^2], history[^1]), deadline.Token);
+                    deliveringExchange = false;
+                }
             }
 
             return new ConversationOutcome(200, new ConversationResponse(clientId, model, completedTurns, history.Skip(1).ToArray()));
@@ -100,7 +109,7 @@ internal sealed class ConversationService(
             logger.LogWarning("Gateway connection failed after {CompletedTurns} turns.", completedTurns);
             return Failure(502, "gateway_unavailable", "Could not reach AI Gateway.");
         }
-        catch (IOException)
+        catch (IOException) when (!deliveringExchange)
         {
             logger.LogWarning("Gateway response stream failed after {CompletedTurns} turns.", completedTurns);
             return Failure(502, "gateway_unavailable", "Could not read the AI Gateway response.");

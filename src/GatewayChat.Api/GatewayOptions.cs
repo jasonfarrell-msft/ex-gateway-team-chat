@@ -16,6 +16,8 @@ internal sealed class GatewayOptions
     [Required, MinLength(1), MaxLength(16)]
     public string[] AllowedModels { get; set; } = [];
 
+    public string[] IdentityLabels { get; set; } = [];
+
     public static bool IsValid(GatewayOptions options) =>
         Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) &&
         uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo.Length == 0 &&
