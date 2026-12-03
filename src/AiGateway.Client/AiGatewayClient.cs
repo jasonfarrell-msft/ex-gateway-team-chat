@@ -42,7 +42,7 @@ public sealed class AiGatewayClient : IDisposable
     /// <returns>Assistant text and its stop or length finish reason.</returns>
     public Task<AiGatewayCompletion> CompleteAsync(Uri gatewayUrl, string model, string prompt,
         CancellationToken cancellationToken = default) =>
-        CompleteCoreAsync(gatewayUrl, model, prompt, null, cancellationToken);
+        CompleteCoreAsync(gatewayUrl, model, [new AiGatewayMessage("user", prompt)], null, cancellationToken);
 
     /// <summary>Completes one prompt using only the specified user-assigned managed identity, without fallback.</summary>
     /// <param name="gatewayUrl">Trusted public Azure AI Gateway models/openai/v1 base URL or full chat/completions URL.</param>
@@ -54,15 +54,42 @@ public sealed class AiGatewayClient : IDisposable
     public Task<AiGatewayCompletion> CompleteAsync(Uri gatewayUrl, string model, string prompt, string clientId,
         CancellationToken cancellationToken = default)
     {
+        return CompleteCoreAsync(gatewayUrl, model, [new AiGatewayMessage("user", prompt)],
+            ValidateClientId(clientId), cancellationToken);
+    }
+
+    /// <summary>Completes caller-managed text history using only the signed-in Azure CLI account.</summary>
+    /// <param name="gatewayUrl">Trusted public Azure AI Gateway base or chat/completions URL.</param>
+    /// <param name="model">Gateway model alias.</param>
+    /// <param name="messages">One to 64 messages, ending in user, with at most 65,536 total UTF-8 content bytes.</param>
+    /// <param name="cancellationToken">Cancels authentication, HTTP transfer and reading.</param>
+    /// <returns>Assistant text and its stop or length finish reason.</returns>
+    public Task<AiGatewayCompletion> CompleteAsync(Uri gatewayUrl, string model,
+        IReadOnlyList<AiGatewayMessage> messages, CancellationToken cancellationToken = default) =>
+        CompleteCoreAsync(gatewayUrl, model, messages, null, cancellationToken);
+
+    /// <summary>Completes caller-managed text history using only the specified UAMI, without fallback.</summary>
+    /// <param name="gatewayUrl">Trusted public Azure AI Gateway base or chat/completions URL.</param>
+    /// <param name="model">Gateway model alias.</param>
+    /// <param name="messages">One to 64 messages, ending in user, with at most 65,536 total UTF-8 content bytes.</param>
+    /// <param name="clientId">Nonempty client ID GUID of a UAMI attached to the execution host.</param>
+    /// <param name="cancellationToken">Cancels authentication, HTTP transfer and reading.</param>
+    /// <returns>Assistant text and its stop or length finish reason.</returns>
+    public Task<AiGatewayCompletion> CompleteAsync(Uri gatewayUrl, string model,
+        IReadOnlyList<AiGatewayMessage> messages, string clientId, CancellationToken cancellationToken = default) =>
+        CompleteCoreAsync(gatewayUrl, model, messages, ValidateClientId(clientId), cancellationToken);
+
+    private static string ValidateClientId(string clientId)
+    {
         if (clientId is null || !Guid.TryParseExact(clientId, "D", out var id) || id == Guid.Empty)
         {
             throw new ArgumentException("Supply a nonempty managed identity client ID GUID.", nameof(clientId));
         }
 
-        return CompleteCoreAsync(gatewayUrl, model, prompt, id.ToString("D"), cancellationToken);
+        return id.ToString("D");
     }
 
-    private async Task<AiGatewayCompletion> CompleteCoreAsync(Uri gatewayUrl, string model, string prompt,
+    private async Task<AiGatewayCompletion> CompleteCoreAsync(Uri gatewayUrl, string model, IReadOnlyList<AiGatewayMessage> messages,
         string? clientId, CancellationToken cancellationToken)
     {
         var endpoint = GetEndpoint(gatewayUrl);
@@ -71,9 +98,15 @@ public sealed class AiGatewayClient : IDisposable
             throw new ArgumentException("Supply a model alias of at most 128 characters without control characters.", nameof(model));
         }
 
-        if (string.IsNullOrWhiteSpace(prompt) || Encoding.UTF8.GetByteCount(prompt) > 65536)
+        ArgumentNullException.ThrowIfNull(messages);
+        var history = messages.ToArray();
+        if (history.Length is < 1 or > 64 || history.Any(message =>
+                message is null || message.Role is not ("system" or "user" or "assistant") ||
+                string.IsNullOrWhiteSpace(message.Content)) ||
+            history[^1].Role != "user" ||
+            history.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Content)) > 65536)
         {
-            throw new ArgumentException("Supply nonblank prompt text of at most 65,536 UTF-8 bytes.", nameof(prompt));
+            throw new ArgumentException("Supply 1-64 nonblank text messages with system/user/assistant roles, ending in user, and at most 65,536 UTF-8 content bytes.", nameof(messages));
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -87,7 +120,7 @@ public sealed class AiGatewayClient : IDisposable
         request.Content = JsonContent.Create(new
         {
             model,
-            messages = new[] { new { role = "user", content = prompt } },
+            messages = history,
             max_completion_tokens = 1024
         });
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);

@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 $repository = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repository 'src/AiGateway.Client/AiGateway.Client.csproj'
 $destination = Join-Path $repository 'artifacts/packages'
+$null = New-Item -ItemType Directory -Path $destination -Force
 
 & dotnet pack $project --configuration Release
 if ($LASTEXITCODE -ne 0) {

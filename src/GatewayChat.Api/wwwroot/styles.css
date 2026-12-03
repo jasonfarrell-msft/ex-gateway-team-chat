@@ -20,6 +20,8 @@ h1 { font-size: clamp(2.4rem, 5vw, 4rem); line-height: 1.1; letter-spacing: -.05
 h2 { font-size: 1.25rem; letter-spacing: -.025em; margin: .5rem 0; }
 .controls > p, .note, .empty p { color: #adbbcd; font-size: .9rem; }
 label { display: block; font-size: .85rem; font-weight: 700; margin: 1.6rem 0 .45rem; }
+.local-option { display: flex; align-items: center; gap: .6rem; }
+.local-option input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #8bcac1; }
 select { display: block; width: 100%; padding: .8rem .65rem; border: 1px solid #77889e; border-radius: 8px; color: #e6edf5; background: #111a26; font-size: .85rem; }
 .note { background: #202f3b; border-left: 3px solid #8bcac1; padding: 1rem; margin: 1.3rem 0; border-radius: 0 8px 8px 0; }
 .note strong { color: #c1e8e1; }

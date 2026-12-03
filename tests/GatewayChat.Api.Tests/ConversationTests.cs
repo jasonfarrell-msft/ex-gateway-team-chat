@@ -11,7 +11,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Service.GatewayChat;
+using AiGateway.Client;
 
 namespace GatewayChat.Api.Tests;
 
@@ -22,6 +26,136 @@ public sealed class ConversationTests
     private const string MiniId = "193d2c86-05a2-41cd-abb2-4fef018ad248";
     private const string AstraModel = "gpt-6-astra-deployment";
     private const string MiniModel = "gpt-54-mini-deployment";
+
+    [TestMethod]
+    [DataRow("/conversations")]
+    [DataRow("/conversations/stream")]
+    public async Task LocalModeCallsPackagedNoIdOverloadWithCliHistoryAndNoManagedTokens(string route)
+    {
+        using var factory = new TestApi(new GatewayHandler(async (request, turn, token) =>
+        {
+            Assert.AreEqual("test-cli-token", request.Headers.Authorization?.Parameter);
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+            Assert.AreEqual(1024, body.GetProperty("max_completion_tokens").GetInt32());
+            Assert.AreEqual(turn * 2, body.GetProperty("messages").GetArrayLength());
+            Assert.AreEqual("system", body.GetProperty("messages")[0].GetProperty("role").GetString());
+            if (turn > 1)
+            {
+                Assert.AreEqual($"Tip {turn - 1}", body.GetProperty("messages")[turn * 2 - 2].GetProperty("content").GetString());
+            }
+            return Completion(turn);
+        }), localEnabled: true);
+        using var client = factory.CreateClient();
+        using var metadataResponse = await client.GetAsync("/configuration");
+        var metadata = await metadataResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.IsTrue(metadata.GetProperty("localExecutionAvailable").GetBoolean());
+        using var response = await client.PostAsJsonAsync(route, new { model = MiniModel, runLocally = true });
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadAsStringAsync();
+        if (route.EndsWith("/stream", StringComparison.Ordinal))
+        {
+            var events = result.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.HasCount(11, events);
+            using var first = JsonDocument.Parse(events[0]);
+            Assert.AreEqual(JsonValueKind.Null, first.RootElement.GetProperty("clientId").ValueKind);
+            using var terminal = JsonDocument.Parse(events[^1]);
+            Assert.AreEqual("complete", terminal.RootElement.GetProperty("type").GetString());
+        }
+        else
+        {
+            using var transcript = JsonDocument.Parse(result);
+            Assert.AreEqual(JsonValueKind.Null, transcript.RootElement.GetProperty("clientId").ValueKind);
+            Assert.AreEqual(10, transcript.RootElement.GetProperty("turns").GetInt32());
+        }
+        Assert.AreEqual(10, factory.Handler.Calls);
+        Assert.AreEqual(10, factory.CliCredential.Calls);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+    }
+
+    [TestMethod]
+    [DataRow(false, true, true, "localhost", false)]
+    [DataRow(true, false, true, "localhost", false)]
+    [DataRow(true, true, false, "localhost", false)]
+    [DataRow(true, true, true, "evil.example", false)]
+    [DataRow(true, true, true, "localhost", true)]
+    [DataRow(true, true, true, "127.0.0.1", true)]
+    [DataRow(true, true, true, "[::1]", true)]
+    public void LocalModeRequiresExplicitOptInBothLoopbackAddressesAndLoopbackHost(
+        bool enabled, bool localLoopback, bool remoteLoopback, string host, bool allowed)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Host = new HostString(host);
+        context.Connection.LocalIpAddress = IPAddress.Parse(localLoopback ? "127.0.0.1" : "10.0.0.4");
+        context.Connection.RemoteIpAddress = IPAddress.Parse(remoteLoopback ? "::1" : "203.0.113.1");
+        context.Request.Headers["X-Forwarded-For"] = "127.0.0.1";
+        context.Request.Headers["X-Forwarded-Host"] = "localhost";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LocalExecution:Enabled"] = enabled.ToString()
+        }).Build();
+        Assert.AreEqual(allowed, LocalExecution.IsAllowed(context, config));
+        foreach (var marker in new[] { "WEBSITE_HOSTNAME", "WEBSITE_SITE_NAME", "WEBSITE_INSTANCE_ID" })
+        {
+            config[marker] = "hosted-instance";
+            Assert.IsFalse(LocalExecution.IsAllowed(context, config));
+            config[marker] = null;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("""{"model":"gpt-54-mini-deployment","runLocally":true,"clientId":null}""")]
+    [DataRow("""{"model":"gpt-54-mini-deployment","runLocally":true,"ClientId":""}""")]
+    [DataRow("""{"model":"gpt-54-mini-deployment","runLocally":true,"clientId":"ed743ef9-033d-48b6-87b3-e40181f648d5"}""")]
+    [DataRow("""{"model":"gpt-54-mini-deployment"}""")]
+    [DataRow("""{"model":"gpt-54-mini-deployment","runLocally":"true"}""")]
+    public async Task RejectsContradictoryOrImplicitLocalModeBeforeAnyCredentials(string payload)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))), localEnabled: true);
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsync("/conversations/stream", new StringContent(payload, Encoding.UTF8, "application/json"));
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.AreEqual(0, factory.CliCredential.Calls);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+        Assert.AreEqual(0, factory.Handler.Calls);
+    }
+
+    [TestMethod]
+    public async Task RejectsLocalModeOnDefaultHostAndRejectsCrossOriginOnLoopbackBeforeCredentials()
+    {
+        foreach (var localEnabled in new[] { false, true })
+        {
+            using var factory = new TestApi(new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn))), localEnabled);
+            using var client = factory.CreateClient();
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/conversations/stream")
+            {
+                Content = JsonContent.Create(new { model = MiniModel, runLocally = true })
+            };
+            if (localEnabled) request.Headers.Add("Origin", "https://evil.example");
+            using var response = await client.SendAsync(request);
+            Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Contains(localEnabled ? "invalid_origin" : "local_execution_forbidden", await response.Content.ReadAsStringAsync());
+            Assert.AreEqual(0, factory.CliCredential.Calls);
+            Assert.IsEmpty(factory.Tokens.ClientIds);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LocalGatewayDenialAndCliAuthFailureAreDistinctAndNeverFallback(bool authFailure)
+    {
+        using var factory = new TestApi(new GatewayHandler((_, _, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))), localEnabled: true);
+        if (authFailure) factory.CliCredential.Failure = new AuthenticationFailedException("sensitive diagnostic");
+        using var client = factory.CreateClient();
+        using var response = await client.PostAsJsonAsync("/conversations/stream", new { model = MiniModel, runLocally = true });
+        Assert.AreEqual(authFailure ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Contains(authFailure ? "local_identity_unavailable" : "gateway_forbidden", text);
+        Assert.DoesNotContain("sensitive diagnostic", text);
+        Assert.IsEmpty(factory.Tokens.ClientIds);
+        Assert.AreEqual(authFailure ? 0 : 1, factory.Handler.Calls);
+    }
 
     [TestMethod]
     public async Task StreamDeliversFirstExchangeBeforeRemainingInferenceCompletes()
@@ -102,9 +236,10 @@ public sealed class ConversationTests
     {
         using var handler = new GatewayHandler((_, turn, _) => Task.FromResult(Completion(turn)));
         using var client = new HttpClient(handler);
+        using var packageClient = new AiGatewayClient();
         var service = new ConversationService(client, new FakeTokens(),
             Options.Create(new GatewayOptions { BaseUrl = "https://gateway.example/openai/v1/" }),
-            NullLogger<ConversationService>.Instance);
+            NullLogger<ConversationService>.Instance, packageClient);
         await Assert.ThrowsAsync<IOException>(() => service.RunAsync(AstraId, AstraModel,
             CancellationToken.None, (_, _) => throw new IOException("client disconnected")));
         Assert.AreEqual(1, handler.Calls);
@@ -362,7 +497,7 @@ public sealed class ConversationTests
             }
             await release.Task.WaitAsync(cancellationToken);
             return Completion(turn);
-        }));
+        }), localEnabled: true);
         using var client = factory.CreateClient();
         var astra = client.PostAsJsonAsync("/conversations", new { clientId = AstraId, model = AstraModel });
         var mini = client.PostAsJsonAsync("/conversations", new { clientId = MiniId, model = MiniModel });
@@ -371,6 +506,9 @@ public sealed class ConversationTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             using var rejected = await client.PostAsJsonAsync("/conversations/stream", new { clientId = MiniId, model = MiniModel });
             Assert.AreEqual(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+            using var rejectedLocal = await client.PostAsJsonAsync("/conversations/stream", new { runLocally = true, model = MiniModel });
+            Assert.AreEqual(HttpStatusCode.TooManyRequests, rejectedLocal.StatusCode);
+            Assert.AreEqual(0, factory.CliCredential.Calls);
         }
         finally
         {
@@ -394,9 +532,10 @@ public sealed class ConversationTests
             return Completion(1);
         });
         using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        using var packageClient = new AiGatewayClient();
         var service = new ConversationService(client, new FakeTokens(),
             Options.Create(new GatewayOptions { BaseUrl = "https://gateway.example/openai/v1/" }),
-            NullLogger<ConversationService>.Instance);
+            NullLogger<ConversationService>.Instance, packageClient);
         using var cancellation = new CancellationTokenSource();
         var run = service.RunAsync(MiniId, MiniModel, cancellation.Token);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -441,20 +580,57 @@ public sealed class ConversationTests
         })
     };
 
-    private sealed class TestApi(GatewayHandler handler) : WebApplicationFactory<Program>
+    private sealed class TestApi(GatewayHandler handler, bool localEnabled = false) : WebApplicationFactory<Program>
     {
         public GatewayHandler Handler { get; } = handler;
         public FakeTokens Tokens { get; } = new();
+        public FakeCliCredential CliCredential { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Production");
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["LocalExecution:Enabled"] = localEnabled.ToString() }));
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<IGatewayTokens>();
                 services.AddSingleton<IGatewayTokens>(Tokens);
                 services.AddHttpClient<ConversationService>().ConfigurePrimaryHttpMessageHandler(() => Handler);
+                services.RemoveAll<AiGatewayClient>();
+                services.AddSingleton(_ => new AiGatewayClient(Handler,
+                    new GatewayCredentials(() => CliCredential,
+                        _ => throw new AssertFailedException("Local execution must not request a UAMI."))));
+                if (localEnabled) services.AddSingleton<IStartupFilter>(new LoopbackConnections());
             });
+        }
+    }
+
+    private sealed class LoopbackConnections : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, continuation) =>
+            {
+                context.Connection.LocalIpAddress = IPAddress.Loopback;
+                context.Connection.RemoteIpAddress = IPAddress.IPv6Loopback;
+                return continuation(context);
+            });
+            next(app);
+        };
+    }
+
+    private sealed class FakeCliCredential : TokenCredential
+    {
+        public int Calls { get; private set; }
+        public Exception? Failure { get; set; }
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            if (Failure is not null) return ValueTask.FromException<AccessToken>(Failure);
+            return ValueTask.FromResult(new AccessToken("test-cli-token", DateTimeOffset.UtcNow.AddMinutes(5)));
         }
     }
 

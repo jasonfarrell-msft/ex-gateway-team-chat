@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Service.GatewayChat;
+using AiGateway.Client;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 4096);
@@ -12,6 +13,7 @@ builder.Services.AddOptions<GatewayOptions>()
     .Validate(GatewayOptions.IsValid, "Gateway requires a trusted HTTPS base URL, scope, client IDs and models.")
     .ValidateOnStart();
 builder.Services.AddSingleton<IGatewayTokens, ManagedIdentityTokens>();
+builder.Services.AddSingleton<AiGatewayClient>();
 builder.Services.AddHttpClient<ConversationService>(client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
     {
@@ -61,14 +63,15 @@ app.Use(async (context, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseRateLimiter();
-app.MapGet("/configuration", (Microsoft.Extensions.Options.IOptions<GatewayOptions> options) => Results.Ok(new
+app.MapGet("/configuration", (HttpContext context, Microsoft.Extensions.Options.IOptions<GatewayOptions> options) => Results.Ok(new
 {
     identities = options.Value.AllowedClientIds.Select((clientId, index) => new
     {
         clientId,
         label = options.Value.IdentityLabels.ElementAtOrDefault(index) ?? clientId
     }),
-    models = options.Value.AllowedModels
+    models = options.Value.AllowedModels,
+    localExecutionAvailable = LocalExecution.IsAllowed(context, builder.Configuration)
 }));
 app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
 app.MapPost("/conversations", (HttpContext context, ConversationService service,
@@ -88,6 +91,7 @@ async Task<IResult> HandleConversation(HttpContext context, ConversationService 
     }
 
     ConversationRequest? request;
+    var hasClientId = false;
     try
     {
         if (context.Request.ContentLength > 4096)
@@ -102,6 +106,10 @@ async Task<IResult> HandleConversation(HttpContext context, ConversationService 
         }
 
         request = JsonSerializer.Deserialize<ConversationRequest>(body, JsonSerializerOptions.Web);
+        using var document = JsonDocument.Parse(body);
+        hasClientId = document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.EnumerateObject().Any(property =>
+                property.Name.Equals("clientId", StringComparison.OrdinalIgnoreCase));
     }
     catch (JsonException)
     {
@@ -112,9 +120,17 @@ async Task<IResult> HandleConversation(HttpContext context, ConversationService 
         return Results.Json(new ApiError("request_too_large", "Request body must not exceed 4096 bytes."), statusCode: 413);
     }
 
-    if (request?.ClientId is not { Length: 36 } clientId ||
-        !Guid.TryParseExact(clientId, "D", out _) ||
-        !options.Value.AllowedClientIds.Contains(clientId, StringComparer.OrdinalIgnoreCase) ||
+    if (request?.RunLocally == true && !LocalExecution.IsAllowed(context, builder.Configuration))
+    {
+        return Results.Json(new ApiError("local_execution_forbidden", "Local CLI mode is available only on an explicitly enabled loopback development host."),
+            statusCode: 403);
+    }
+
+    var clientId = request?.ClientId;
+    if (request is null || (request.RunLocally ? hasClientId :
+            clientId is not { Length: 36 } ||
+            !Guid.TryParseExact(clientId, "D", out _) ||
+            !options.Value.AllowedClientIds.Contains(clientId, StringComparer.OrdinalIgnoreCase)) ||
         request.Model is not { Length: > 0 and <= 128 } model ||
         !options.Value.AllowedModels.Contains(model, StringComparer.Ordinal))
     {

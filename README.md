@@ -47,8 +47,9 @@ rendered as text, never interpreted as HTML.
 [`AiGateway.Client`](src/AiGateway.Client/README.md) is a standalone .NET 10
 DLL/NuGet package for one text inference call with a gateway URL, model and
 prompt. Its overload selects an explicit user-assigned managed identity;
-omitting the client ID uses only the signed-in Azure CLI context. The package
-does not change this application's UAMI-only authentication or ten-turn flow.
+omitting the client ID uses only the signed-in Azure CLI context. The local
+**Run Locally** mode uses that no-ID package overload with conversation history;
+hosted execution remains explicit-UAMI-only and both modes retain ten exchanges.
 See its README for local packing, installation, examples and endpoint/security
 boundaries. Nothing is published to a package feed automatically.
 
@@ -57,6 +58,7 @@ boundaries. Nothing is published to a package feed automatically.
 Install a stable .NET 10 SDK, then from the repository root:
 
 ```bash
+pwsh -File scripts/pack-client.ps1
 dotnet restore GatewayChat.slnx
 dotnet run --project src/GatewayChat.Api --launch-profile http
 ```
@@ -65,12 +67,38 @@ The frontend and backend listen on `http://localhost:5170`. Local standalone
 hosting has no Easy Auth; keep it on loopback. `GET /health` checks only that the
 process is running; it does not test Azure authentication or inference.
 
+The documented loopback launch profiles explicitly set
+`LocalExecution__Enabled=true`. On that host, **Run Locally** is visible and
+checked by default: the managed identity selector is hidden/disabled and the
+browser sends `{ "model": "...", "runLocally": true }` with **no `clientId`
+property**. The server calls the local NuGet package's no-client-ID overload,
+using the Azure CLI account already signed in in the server's environment.
+That account needs its own gateway/model role; `az login` does not impersonate
+a UAMI. A gateway 403 names the CLI account separately from app sign-in failure.
+No automatic login, account switch or authentication fallback is performed.
+
+Uncheck **Run Locally** to restore explicit managed identity selection. A Mac
+normally cannot acquire those identities. Local mode is rejected unless it is
+explicitly enabled, both connection addresses and the HTTP host are loopback,
+and no App Service `WEBSITE_HOSTNAME`, `WEBSITE_SITE_NAME` or
+`WEBSITE_INSTANCE_ID` marker exists. The flag is not an authentication bypass:
+do not enable/expose this developer server through a proxy or public interface.
+Hosted mode does not show the checkbox and cannot accept a forged local-mode
+request. Omitted ID without local mode, or any provided ID (even null) with local
+mode, is invalid. The same-origin POST checks and two-run limiter cover both modes.
+
+Local mode still makes ten sequential inference calls with history and a single
+three-minute overall deadline. The package caps each reply at 1,024 output tokens
+versus the hosted path's unchanged 256; repeated history also incurs input costs.
+There are no automatic retries. Pressing Start can incur normal inference charges.
+No live model request is made just by launching the app.
+
 ```bash
 curl -i http://localhost:5170/conversations \
   -H 'Content-Type: application/json' \
   -d '{
-    "clientId": "ed743ef9-033d-48b6-87b3-e40181f648d5",
-    "model": "gpt-6-astra-deployment"
+    "runLocally": true,
+    "model": "gpt-54-mini-deployment"
   }'
 ```
 
@@ -104,9 +132,10 @@ ID. The application uses an explicit, reusable `ManagedIdentityCredential` per
 configured client ID and puts that identity's bearer token on each individual
 HTTP request. It does not attach identities or change Azure RBAC itself.
 
-**Local `az login` does not impersonate a managed identity.** This application
-intentionally has no `DefaultAzureCredential`, Azure CLI, developer-login,
-system-assigned identity, or API-key fallback. Without a supported managed-identity
+**Local `az login` does not impersonate a managed identity.** Managed-identity
+mode intentionally has no `DefaultAzureCredential`, Azure CLI, developer-login,
+system-assigned identity, or API-key fallback. Explicit local mode is separate,
+uses only Azure CLI, and is unavailable on the hosted app. Without a supported managed-identity
 host, token acquisition can take time before failing with a sanitized
 `503 identity_unavailable`, or `504` if the conversation deadline expires first.
 It cannot run as the selected identity just because a developer is signed in.

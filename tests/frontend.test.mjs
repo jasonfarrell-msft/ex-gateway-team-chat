@@ -22,6 +22,7 @@ class Element {
     this.hidden = true;
     this.disabled = true;
     this.value = "";
+    this.checked = false;
     this.textContent = "";
   }
   addEventListener(name, handler) { this.handlers[name] = handler; }
@@ -34,7 +35,7 @@ class Element {
   }
 }
 
-async function harness(respond) {
+async function harness(respond, localAvailable = false) {
   const elements = new Map();
   const element = selector => {
     if (!elements.has(selector)) elements.set(selector, new Element());
@@ -44,9 +45,13 @@ async function harness(respond) {
   runInNewContext(source, {
     document: { querySelector: element, createElement: () => new Element() },
     fetch: async (url, options) => {
-      if (url === "/configuration") return Response.json({ identities: [{ clientId, label: "Astra identity" }], models: [model] });
+      if (url === "/configuration") return Response.json({
+        identities: [{ clientId, label: "Astra identity" }], models: [model], localExecutionAvailable: localAvailable
+      });
       assert.equal(url, "/conversations/stream");
-      assert.deepEqual(JSON.parse(options.body), { clientId, model });
+      assert.deepEqual(JSON.parse(options.body), localAvailable && element("#run-locally").checked
+        ? { model, runLocally: true }
+        : { clientId, model });
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.redirect, "error");
       calls++;
@@ -148,4 +153,55 @@ test("duplicate submission does not start another run and cancellation clears ac
   assert.match(app.element("#error").textContent, /cancelled/);
   assert.equal(app.element("#activity").hidden, true);
   assert.equal(app.element("#start").disabled, false);
+});
+
+test("local checkbox hides identity and omits clientId; unchecking restores explicit identity mode", async () => {
+  const app = await harness(options => {
+    const local = JSON.parse(options.body).runLocally === true;
+    return streamResponse(new ReadableStream({
+      start(output) {
+        for (let turn = 1; turn <= 10; turn++) output.enqueue(line({ ...exchange(turn), clientId: local ? null : clientId }));
+        output.enqueue(line({ type: "complete", turns: 10 }));
+        output.close();
+      }
+    }));
+  }, true);
+  assert.equal(app.element("#local-option").hidden, false);
+  assert.equal(app.element("#run-locally").checked, true);
+  assert.equal(app.element("#identity-group").hidden, true);
+  assert.equal(app.element("#identity").disabled, true);
+  assert.equal(app.element("#identity").required, false);
+  assert.equal(app.element("#local-help").hidden, false);
+  await app.submit();
+  assert.match(app.element("#status").textContent, /Complete.*Azure CLI/);
+  app.element("#run-locally").checked = false;
+  app.element("#run-locally").handlers.change();
+  assert.equal(app.element("#identity-group").hidden, false);
+  assert.equal(app.element("#identity").disabled, false);
+  assert.equal(app.element("#identity").required, true);
+  await app.submit();
+  assert.match(app.element("#status").textContent, /Complete.*selected identity/);
+  assert.equal(app.calls(), 2);
+});
+
+test("local CLI denial does not imply a managed identity or app sign-in failure", async () => {
+  const app = await harness(() =>
+    Response.json({ error: { code: "gateway_forbidden" }, completedTurns: 0 }, { status: 403 }), true);
+  await app.submit();
+  assert.match(app.element("#error").textContent, /current Azure CLI account/);
+  assert.match(app.element("#error").textContent, /no managed identity was used/);
+  assert.equal(app.element("#signin").hidden, true);
+  assert.equal(app.element("#run-locally").disabled, false);
+});
+
+test("hosted configuration never advertises local checkbox or selects local auth", async () => {
+  const app = await harness(() => Response.json({
+    error: { code: "gateway_forbidden" }, completedTurns: 0
+  }, { status: 403 }));
+  assert.equal(app.element("#local-option").hidden, true);
+  assert.equal(app.element("#run-locally").disabled, true);
+  assert.equal(app.element("#run-locally").checked, false);
+  assert.equal(app.element("#identity-group").hidden, false);
+  await app.submit();
+  assert.match(app.element("#error").textContent, /selected managed identity/);
 });

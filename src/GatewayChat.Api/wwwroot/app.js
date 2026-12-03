@@ -10,8 +10,14 @@ const empty = document.querySelector("#empty");
 const messages = document.querySelector("#messages");
 const count = document.querySelector("#turn-count");
 const activity = document.querySelector("#activity");
+const localOption = document.querySelector("#local-option");
+const runLocally = document.querySelector("#run-locally");
+const identityGroup = document.querySelector("#identity-group");
+const permissionHelp = document.querySelector("#permission-help");
+const localHelp = document.querySelector("#local-help");
 let controller;
 let configured = false;
+let localAvailable = false;
 
 function showError(message, authentication = false) {
   error.textContent = message;
@@ -22,7 +28,9 @@ function showError(message, authentication = false) {
 
 function busy(value) {
   start.disabled = value || !configured;
-  identity.disabled = value || !configured;
+  identity.disabled = value || !configured || runLocally.checked;
+  identity.required = !runLocally.checked;
+  runLocally.disabled = value || !configured || !localAvailable;
   model.disabled = value || !configured;
   cancel.hidden = !value;
   activity.hidden = !value;
@@ -40,15 +48,21 @@ async function readJson(response) {
   }
 }
 
-function responseError(response, body) {
+function responseError(response, body, local = false) {
   const code = body?.error?.code ?? body?.code;
   if (response.status === 403 && code === "gateway_forbidden") {
     const turns = Number.isInteger(body.completedTurns) ? body.completedTurns : "unknown";
-    return `AI Gateway access denied (HTTP 403).\nThe selected managed identity cannot access this model. Completed replies: ${turns}. Try its permitted model, or select a different identity.`;
+    return local
+      ? `AI Gateway access denied (HTTP 403).\nThe current Azure CLI account cannot access this model. Completed replies: ${turns}. Your account needs its own gateway model permission; no managed identity was used.`
+      : `AI Gateway access denied (HTTP 403).\nThe selected managed identity cannot access this model. Completed replies: ${turns}. Try its permitted model, or select a different identity.`;
   }
   if (response.status === 401 && code === "gateway_unauthorized") {
-    return "AI Gateway rejected the backend managed identity (HTTP 401). This is not a user sign-in failure.";
+    return local
+      ? "AI Gateway rejected the local Azure CLI credential (HTTP 401). No managed identity was used."
+      : "AI Gateway rejected the backend managed identity (HTTP 401). This is not a user sign-in failure.";
   }
+  if (code === "local_execution_forbidden") return "Local execution is not available on this server. Reload the page and use its managed identity options.";
+  if (code === "local_identity_unavailable") return "The server's local Azure CLI account is unavailable. Sign in with az login in that environment, then try again. No managed identity fallback was made.";
   if (response.status === 401 || response.status === 403 && code !== "invalid_origin") {
     signin.hidden = false;
     return `App access denied (HTTP ${response.status}). Your sign-in may have expired, or your account/client is not authorized. Sign in with an account in team-chat-users. This is not a confirmed gateway model denial.`;
@@ -66,6 +80,20 @@ function fill(select, options) {
     option.textContent = label;
     return option;
   }));
+}
+
+function updateMode() {
+  const local = localAvailable && runLocally.checked;
+  runLocally.checked = local;
+  identityGroup.hidden = local;
+  permissionHelp.hidden = local;
+  localHelp.hidden = !local;
+  busy(Boolean(controller));
+  if (configured && !controller) {
+    status.textContent = local
+      ? "Ready using the local Azure CLI account. No managed identity ID will be sent."
+      : "Ready when you are. Both matching and cross-model selections are available.";
+  }
 }
 
 function appendMessages(exchange, turn) {
@@ -99,9 +127,11 @@ async function loadConfiguration() {
     }
     fill(identity, body.identities.map(item => ({ value: item.clientId, label: item.label })));
     fill(model, body.models.map(value => ({ value, label: value })));
+    localAvailable = body.localExecutionAvailable === true;
+    localOption.hidden = !localAvailable;
+    runLocally.checked = localAvailable;
     configured = true;
-    busy(false);
-    status.textContent = "Ready when you are. Both matching and cross-model selections are available.";
+    updateMode();
   } catch (failure) {
     status.textContent = "Connection options unavailable.";
     showError(failure.message === "invalid_configuration"
@@ -111,12 +141,16 @@ async function loadConfiguration() {
 }
 
 cancel.addEventListener("click", () => controller?.abort("user"));
+runLocally.addEventListener("change", updateMode);
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (controller || !configured) return;
   controller = new AbortController();
   const request = controller;
   const timeout = setTimeout(() => request.abort("timeout"), 190000);
+  const local = localAvailable && runLocally.checked;
+  const selectedClientId = local ? null : identity.value;
+  const selectedModel = model.value;
   busy(true);
   error.hidden = true;
   signin.hidden = true;
@@ -132,12 +166,14 @@ form.addEventListener("submit", async event => {
       credentials: "same-origin",
       redirect: "error",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clientId: identity.value, model: model.value }),
+      body: JSON.stringify(local
+        ? { model: selectedModel, runLocally: true }
+        : { clientId: selectedClientId, model: selectedModel }),
       signal: request.signal
     });
     if (!response.ok) {
       const body = await readJson(response);
-      const message = responseError(response, body);
+      const message = responseError(response, body, local);
       showError(message, !signin.hidden);
       status.textContent = "Conversation stopped. No complete transcript returned.";
       return;
@@ -164,7 +200,7 @@ form.addEventListener("submit", async event => {
           throw new Error("invalid_transcript");
         }
         if (event?.type === "exchange") {
-          if (completed >= 10 || event.turn !== completed + 1 || event.clientId !== identity.value || event.model !== model.value ||
+          if (completed >= 10 || event.turn !== completed + 1 || event.clientId !== selectedClientId || event.model !== selectedModel ||
               !Array.isArray(event.messages) || event.messages.length !== 2 ||
               !event.messages.every((message, index) => message.role === (index === 0 ? "user" : "assistant") && typeof message.content === "string" && message.content.trim())) {
             throw new Error("invalid_transcript");
@@ -179,7 +215,7 @@ form.addEventListener("submit", async event => {
           complete = true;
         } else if (event?.type === "error" && Number.isInteger(event.status) && event.status >= 400 && event.status <= 599 &&
                    event.body?.completedTurns === completed && typeof event.body?.error?.code === "string") {
-          const message = responseError({ status: event.status }, event.body).replace("(HTTP ", "(stream error status ");
+          const message = responseError({ status: event.status }, event.body, local).replace("(HTTP ", "(stream error status ");
           showError(message, !signin.hidden);
           status.textContent = `Conversation stopped after ${completed} replies. Earlier exchanges remain visible.`;
           await reader.cancel();
@@ -194,7 +230,9 @@ form.addEventListener("submit", async event => {
         break;
       }
     }
-    status.textContent = "Complete. Ten exchanges, using your selected identity and model.";
+    status.textContent = local
+      ? "Complete. Ten exchanges, using the local Azure CLI account and selected model."
+      : "Complete. Ten exchanges, using your selected identity and model.";
   } catch (failure) {
     request.abort(request.signal.aborted ? request.signal.reason : "failure");
     status.textContent = `Conversation stopped after ${completed} replies.`;

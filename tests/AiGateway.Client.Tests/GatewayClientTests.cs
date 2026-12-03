@@ -235,6 +235,59 @@ public sealed class GatewayClientTests
         Assert.AreEqual(1, calls);
     }
 
+    [TestMethod]
+    public async Task HistoryOverloadPreservesTextRolesAndUsesSelectedAuthenticationMode()
+    {
+        var localCalls = 0;
+        var managedCalls = 0;
+        var history = new[]
+        {
+            new AiGatewayMessage("system", "Be brief."),
+            new AiGatewayMessage("user", "First question."),
+            new AiGatewayMessage("assistant", "First answer."),
+            new AiGatewayMessage("user", "Next question.")
+        };
+        using var client = new AiGatewayClient(new Handler(async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var messages = body.RootElement.GetProperty("messages");
+            Assert.AreEqual(4, messages.GetArrayLength());
+            for (var index = 0; index < history.Length; index++)
+            {
+                Assert.AreEqual(history[index].Role, messages[index].GetProperty("role").GetString());
+                Assert.AreEqual(history[index].Content, messages[index].GetProperty("content").GetString());
+            }
+            Assert.AreEqual(1024, body.RootElement.GetProperty("max_completion_tokens").GetInt32());
+            return Success();
+        }), new GatewayCredentials(() => { localCalls++; return new FakeCredential(); },
+            id => { managedCalls++; Assert.AreEqual(ClientId, id); return new FakeCredential(); }));
+        await client.CompleteAsync(Endpoint, "model", history);
+        Assert.AreEqual(1, localCalls);
+        Assert.AreEqual(0, managedCalls);
+        await client.CompleteAsync(Endpoint, "model", history, ClientId);
+        Assert.AreEqual(1, localCalls);
+        Assert.AreEqual(1, managedCalls);
+    }
+
+    [TestMethod]
+    public async Task RejectsInvalidOrOversizedHistoryBeforeCredentials()
+    {
+        using var client = NoAuthenticationExpected();
+        foreach (var history in new AiGatewayMessage[][]
+        {
+            [],
+            [null!],
+            [new("tool", "unsupported"), new("user", "next")],
+            [new("user", " ")],
+            [new("assistant", "not a user prompt")],
+            [new("system", new string('a', 40000)), new("user", new string('b', 30000))],
+            Enumerable.Repeat(new AiGatewayMessage("user", "text"), 65).ToArray()
+        })
+        {
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => client.CompleteAsync(Endpoint, "model", history));
+        }
+    }
+
     private static AiGatewayClient Create(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
         FakeCredential? credential = null) =>
         new(new Handler(send), new GatewayCredentials(() => credential ?? new FakeCredential(),

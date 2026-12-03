@@ -2,6 +2,11 @@ using System.Net;
 
 namespace AiGateway.Client;
 
+/// <summary>A text message in caller-managed chat history.</summary>
+/// <param name="Role">system, user, or assistant.</param>
+/// <param name="Content">Nonblank text. Total request history is limited to 65,536 UTF-8 bytes.</param>
+public sealed record AiGatewayMessage(string Role, string Content);
+
 /// <summary>A text response from one inference request.</summary>
 /// <param name="Content">Assistant text. Treat this as untrusted content when displaying it.</param>
 /// <param name="FinishReason">Either stop, or length when the output token limit truncated the response.</param>

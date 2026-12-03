@@ -24,11 +24,15 @@
         <h2 id="setup-title">Choose your connection</h2>
         <p>Your sign-in grants access to this app. The selected backend identity determines access to the model.</p>
         <form id="conversation-form">
+          <label class="local-option" id="local-option" hidden><input id="run-locally" type="checkbox" aria-describedby="local-help" disabled> Run Locally</label>
+          <div id="identity-group">
           <label for="identity">Managed identity</label>
           <select id="identity" name="identity" required disabled aria-describedby="permission-help"><option value="">Loading identities...</option></select>
+          </div>
           <label for="model">Gateway model</label>
           <select id="model" name="model" required disabled aria-describedby="permission-help"><option value="">Loading models...</option></select>
           <div class="note" id="permission-help"><strong>Try the boundary.</strong> Astra can access the Astra model; Mini can access the Mini model. Cross-pairs are intentionally selectable: AI Gateway, not this UI, decides access.</div>
+          <div class="note" id="local-help" hidden><strong>Local Azure CLI account.</strong> No managed identity ID is sent. The package uses the server's signed-in Azure CLI account, which needs its own model access. This local app has no Microsoft sign-in or group gate. Each reply allows up to 1,024 output tokens, versus 256 in managed-identity mode.</div>
           <button id="start" type="submit" disabled>Start 10-exchange conversation <span aria-hidden="true">&rarr;</span></button>
           <button id="cancel" class="secondary" type="button" hidden>Cancel conversation</button>
         </form>

@@ -11,11 +11,11 @@ Build from the repository root:
 
 ```bash
 pwsh -File scripts/pack-client.ps1
-dotnet add path/to/Consumer.csproj package AiGateway.Client --version 0.1.0 \
+dotnet add path/to/Consumer.csproj package AiGateway.Client --version 0.2.0 \
   --source "$PWD/artifacts/packages"
 ```
 
-The output is `artifacts/packages/AiGateway.Client.0.1.0.nupkg`; the DLL is also
+The output is `artifacts/packages/AiGateway.Client.0.2.0.nupkg`; the DLL is also
 at `src/AiGateway.Client/bin/Release/net10.0/AiGateway.Client.dll`.
 The helper builds the package and copies its restored SDK dependency archives
 into the same local folder. The initial package build restores Azure.Identity
@@ -105,6 +105,25 @@ multimodal content, multiple choices and malformed/empty responses are not
 silently treated as successful text. A `length` result preserves partial text;
 callers must inspect the finish reason rather than assume it is complete.
 
+Both authentication modes also accept `IReadOnlyList<AiGatewayMessage>` in place
+of `prompt`. This preserves caller-managed history without turning it into a
+single flattened prompt. Supply 1-64 messages with `system`, `user` or `assistant`
+roles, nonblank content, at most 65,536 total UTF-8 content bytes, and a final
+`user` message. Ordering beyond the final role is the caller's responsibility.
+The library snapshots the list before acquisition/sending; it does not keep
+conversation state or orchestrate extra calls:
+
+```csharp
+var history = new[]
+{
+    new AiGatewayMessage("system", "Give short, practical answers."),
+    new AiGatewayMessage("user", "How do I start a garden?"),
+    new AiGatewayMessage("assistant", "Choose a sunny location."),
+    new AiGatewayMessage("user", "What should I check next?")
+};
+var next = await client.CompleteAsync(gateway, "gpt-54-mini-deployment", history);
+```
+
 ## Authentication boundaries
 
 - **Omit client ID:** only `AzureCliCredential`, using the Azure CLI account and
@@ -125,7 +144,9 @@ callers must inspect the finish reason rather than assume it is complete.
 - This library does not implement App Service Easy Auth, application user/group
   authorization, tenant policy, a model allowlist or application rate limiting.
   Keep those responsibilities at the application boundary. The existing demo
-  app is **not migrated** and still uses explicit UAMIs only.
+  app keeps explicit UAMIs for hosted execution. Its separately opted-in,
+  loopback-only **Run Locally** mode uses this package's no-ID history overload;
+  that mode does not exist on App Service.
 
 ## Endpoints and safety
 

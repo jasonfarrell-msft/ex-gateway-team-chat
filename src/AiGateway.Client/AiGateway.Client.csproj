@@ -6,7 +6,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PackageId>AiGateway.Client</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>AI Gateway team chat contributors</Authors>
     <Description>Small text chat client for Azure AI Gateway using Azure CLI or explicit user-assigned managed identity authentication.</Description>
     <PackageTags>Azure;AI;Gateway;ManagedIdentity;Chat</PackageTags>
@@ -17,6 +17,7 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="AiGateway.Client.Tests" />
+    <InternalsVisibleTo Include="GatewayChat.Api.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
