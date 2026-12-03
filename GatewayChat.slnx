@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/AiGateway.Client/AiGateway.Client.csproj" />
     <Project Path="src/GatewayChat.Api/GatewayChat.Api.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AiGateway.Client.Tests/AiGateway.Client.Tests.csproj" />
     <Project Path="tests/GatewayChat.Api.Tests/GatewayChat.Api.Tests.csproj" />
   </Folder>
 </Solution>

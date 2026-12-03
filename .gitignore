@@ -8,3 +8,4 @@
 .env.*
 !.env.example
 .copilot-azure/
+artifacts/

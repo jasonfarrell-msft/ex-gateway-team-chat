@@ -42,6 +42,16 @@ The browser uses only relative URLs and the platform session cookie, with no
 JavaScript-accessible tokens or browser token storage. Model/error text is
 rendered as text, never interpreted as HTML.
 
+## Reusable NuGet client
+
+[`AiGateway.Client`](src/AiGateway.Client/README.md) is a standalone .NET 10
+DLL/NuGet package for one text inference call with a gateway URL, model and
+prompt. Its overload selects an explicit user-assigned managed identity;
+omitting the client ID uses only the signed-in Azure CLI context. The package
+does not change this application's UAMI-only authentication or ten-turn flow.
+See its README for local packing, installation, examples and endpoint/security
+boundaries. Nothing is published to a package feed automatically.
+
 ## Run
 
 Install a stable .NET 10 SDK, then from the repository root:
