@@ -162,13 +162,17 @@ No .NET source/asset is moved or changed by building/running Python.
 
 **Hosted authentication is external.** This Python process, like the standalone
 .NET server, does not independently validate App Service session cookies, Entra
-groups or bearer tokens. Any hosted use must retain App Service Easy Auth for
-all routes/assets and prevent direct unauthenticated access. Identity headers
-alone are not trusted as authentication. This port does not deploy Python,
-change the existing .NET App Service runtime, or alter tenant/group/RBAC/TLS.
-Do not expose a standalone process on a public interface without an authenticated
-platform boundary. Local CLI mode is unavailable when any configured App Service
-marker is present, even if a forged request tries to select it.
+groups or bearer tokens. Protected deployments need platform authentication on
+every route; identity headers alone are not authentication.
+
+The separately approved [adjacent sandbox deployment](../infra/python/README.md)
+deliberately disables inbound Entra/group checks on both public HTTPS apps:
+anyone can invoke models and incur charges. This is an explicit sandbox
+exception, not the recommended production boundary. It retains outbound exact
+UAMI authentication/RBAC, TLS and SCM deployment authorization, and upgrades
+only the existing shared plan to S1. It does not deploy .NET code or modify
+registrations/identities/permissions. Local CLI mode remains unavailable when
+any App Service marker is present, even if a request forges local mode.
 
 Both POST routes retain exact same-origin Origin/Sec-Fetch-Site/cookie checks and
 a shared two-run, zero-queue concurrency cap **per process**. Use one worker for

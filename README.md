@@ -7,7 +7,7 @@ A conversation is **ten model responses**:
 ten sequential user/assistant exchanges about planning a community vegetable
 garden, with all earlier messages sent on each subsequent call.
 
-The [App Service deployment](infra/README.md) runs on **Linux Standard S1** in the
+The [historical App Service deployment](infra/README.md) originally used **Linux Standard S1** in the
 client sandbox, has both existing managed identities attached, and requires the
 existing **team-chat-users** Entra group. After separate deployment approval,
 both permitted ten-response conversations and both actual gateway-denied
@@ -16,17 +16,17 @@ authentication scope, results and unresolved CLI startup-monitor caveat.
 
 ## Use the frontend
 
-Open [Team chat](https://app-client-sandbox-teamchat-eus2-mx01.azurewebsites.net/).
-Microsoft sign-in is required before any application page, asset or API can be
-used. Your account must belong to the existing **team-chat-users** group.
-The [browser authentication configuration](infra/README.md#browser-sign-in)
-uses a dedicated managed identity for secretless Easy Auth sign-in, not either
-model-calling identity.
+Open [.NET Team chat](https://app-client-sandbox-teamchat-eus2-mx01.azurewebsites.net/)
+or the adjacent [Python Team chat](https://app-client-sandbox-teamchat-py-eus2-mx01.azurewebsites.net/).
+The approved [adjacent deployment](infra/python/README.md) deliberately disables
+inbound Entra/group authentication on **both** sandbox apps. They share the
+existing plan, explicitly upgraded from F1 Free to **Standard S1, one worker**.
 
-The frontend has no sign-in/sign-out controls or client-side login flow. App
-Service still enforces authentication and group authorization before serving
-the UI or API. Removing those controls does not make the hosted app anonymous;
-server access failures remain distinct from actual gateway model denials.
+**Anonymous public callers can invoke models and incur charges.** This is an
+explicitly accepted sandbox exposure, not a production security recommendation.
+There are no frontend sign-in/sign-out controls. Outbound calls still use only
+the selected managed identity and its gateway/model permissions; no secrets,
+human-credential fallback or gateway RBAC changes are introduced.
 
 Choose **Managed identity** and **Gateway model**, then start a conversation.
 Both identity/model cross-pairs remain selectable: the gateway enforces the
@@ -43,7 +43,7 @@ No inference request is automatically retried.
 allowlists used by the POST endpoint. Optional `Gateway:IdentityLabels` supplies
 display-only descriptions in client-ID array order; update those descriptions
 when changing identities or their permissions. Labels do not grant access.
-The browser uses only relative URLs and the platform session cookie, with no
+The browser uses only relative URLs, with no
 JavaScript-accessible tokens or browser token storage. Model/error text is
 rendered as text, never interpreted as HTML.
 

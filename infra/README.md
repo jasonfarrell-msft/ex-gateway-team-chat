@@ -1,5 +1,15 @@
 # Standard App Service deployment
 
+> **Historical protected configuration:** On 2026-12-07 the user approved an
+> [adjacent Python deployment](python/README.md) with anonymous public HTTPS on
+> both apps and accepted model-usage exposure. That separate template disables
+> only the original app's inbound Easy Auth switches, preserves all identities/
+> registrations/gateway roles. Discovery found **F1 Free**; the user subsequently
+> approved upgrading that one shared plan back to **Standard S1, one worker**.
+> The sign-in/group requirements below describe the earlier protected setup,
+> not the newly approved anonymous sandbox policy. Never reapply this bootstrap
+> to update either app.
+
 This scaffold targets subscription `TSJasonFarrell-Sub`
 (`bb4b2781-6739-4fa1-994e-4ad6ce55c59c`), the existing resource group
 `rg-client-sandbox-eus2-mx01`, East US 2. It creates one Linux Standard S1 plan
