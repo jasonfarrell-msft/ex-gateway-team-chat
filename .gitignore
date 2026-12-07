@@ -32,3 +32,11 @@ artifacts/
 .copilot-azure/
 .copilot/session-state/
 .copilot/logs/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+**/*.egg-info/
+**/build/
+**/dist/
+*.pyc
+*.whl

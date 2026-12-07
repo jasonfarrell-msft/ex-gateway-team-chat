@@ -58,6 +58,14 @@ hosted execution remains explicit-UAMI-only and both modes retain ten exchanges.
 See its README for local packing, installation, examples and endpoint/security
 boundaries. Nothing is published to a package feed automatically.
 
+## Python counterparts
+
+Additive [Python client and web application](docs/python.md) projects live under
+`src/ai_gateway_client_python` and `src/gateway_chat_api_python`. They use locally
+built wheels, preserve the existing .NET implementations and share the canonical
+dark frontend. See the Python guide for local installation, running on port 5171,
+API usage and external platform-authentication requirements.
+
 ## Run
 
 Install a stable .NET 10 SDK, then from the repository root:

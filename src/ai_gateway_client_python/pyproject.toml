@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "teamchat-ai-gateway-client"
+version = "0.1.0"
+description = "Async Azure AI Gateway text client with explicit CLI or managed identity authentication"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["azure-identity==1.27.1", "httpx==0.29.0", "aiohttp==3.14.5"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ai_gateway_client*"]
